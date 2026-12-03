@@ -1499,7 +1499,7 @@ function settingsModal() {
 
   const body = [
     el('div', { class: 'section', style: { borderTop: 0, paddingTop: 0 } }, el('h3', { text: '📄 Programación anual (Excel)' }),
-      el('div', { class: 'muted', text: 'Elige el Excel de la programación (descargado de Teams). Se marcan los días con tus iniciales: viaje de varios días y jornada de un día. Las celdas tachadas se ignoran. Al cargar otro año se conservan los anteriores.' }),
+      el('div', { class: 'muted', text: 'Elige el Excel de la programación (descargado de Teams). Se marcan los días con tus iniciales: viaje de varios días y jornada de un día. Las celdas tachadas se ignoran. El año del nombre del archivo manda: «…2027.xlsx» solo actualiza 2027 aunque traiga otras pestañas, y se conservan los demás años.' }),
       fileInput, workStatus,
       localBtn ? el('div', { class: 'muted', text: 'En el ordenador del trabajo (Edge/Chrome): si sincronizas la carpeta de Teams con OneDrive, elige aquí el archivo sincronizado y la app lo releerá sola cada vez que la abras.' }) : null,
       localBtn, localStatus,
@@ -1585,7 +1585,7 @@ function settingsModal() {
 
 const EXCEL_KEY = 'cfs.excelCheck';
 const lastExcelCheck = () => { try { return +localStorage.getItem(EXCEL_KEY) || 0; } catch { return 0; } };
-const excelMsg = (n, name) => `✓ ${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.${n.changes === 0 ? ' Sin cambios respecto a la anterior.' : n.changes ? ` ${n.changes} cambio${n.changes > 1 ? 's' : ''} respecto a la anterior.` : ''}`;
+const excelMsg = (n, name) => `✓ ${n.ignored?.length ? `Solo ${n.years.join(', ')} (por el nombre del archivo; pestañas ${n.ignored.join(', ')} ignoradas): ` : ''}${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.${n.changes === 0 ? ' Sin cambios respecto a la anterior.' : n.changes ? ` ${n.changes} cambio${n.changes > 1 ? 's' : ''} respecto a la anterior.` : ''}`;
 
 /** Descarga el Excel desde el enlace de iCloud Drive (vía proxy). Una vez al día salvo force. */
 const shareUrl = (proxy, link) => `${proxy.trim().replace(/[?&]$/, '')}${proxy.includes('?') ? '&' : '?'}share=${encodeURIComponent(link.trim())}`;
@@ -1672,13 +1672,25 @@ async function importExcel(buf, fileName, meta = {}) {
   const s = state.settings;
   const r = parseProgramacion(wb, { initials: s.initials, tripHours: [s.tripStart, s.tripEnd], dayHours: [s.dayWorkStart, s.dayWorkEnd] });
   if (!r.years.length) throw new Error('No encuentro ninguna hoja “Programación AAAA” en el archivo');
+  // El año del nombre del archivo manda: «…2027.xlsx» solo actualiza 2027 (sus otras pestañas pueden estar desfasadas)
+  const nameYears = [...new Set((String(fileName).match(/20\d{2}/g) || []).map(Number))];
+  let years = r.years, ignored = [];
+  if (nameYears.length) {
+    years = r.years.filter((y) => nameYears.includes(y));
+    if (!years.length) throw new Error(`El archivo se llama ${nameYears.join('/')} pero no tiene la pestaña «Programación ${nameYears[0]}»`);
+    ignored = r.years.filter((y) => !years.includes(y));
+    r.events = r.events.filter((e) => years.includes(+e.date.slice(0, 4)));
+    r.cancelled = r.cancelled.filter((c) => years.includes(+c.date.slice(0, 4)));
+    r.years = years;
+  }
   const keep = state.work.events.filter((e) => !r.years.includes(+e.date.slice(0, 4)));
   // ¿qué ha cambiado respecto a la programación anterior? (solo de hoy en adelante)
-  const hadBefore = state.work.events.some((e) => e.kind === 'trabajo');
-  const diff = hadBefore ? diffWork(state.work.events, r.events, r.years, toYMD(new Date())) : null;
+  // solo se comparan los años que ya estaban cargados (la primera carga de un año no es un «cambio»)
+  const prevYears = r.years.filter((y) => state.work.events.some((e) => e.kind === 'trabajo' && +e.date.slice(0, 4) === y));
+  const diff = prevYears.length ? diffWork(state.work.events, r.events, prevYears, toYMD(new Date())) : null;
   const lastDiff = diff && diff.total ? { ...diff, at: Date.now(), fileName } : state.work.lastDiff || null;
   setWork({ events: [...keep, ...r.events], fileName, importedAt: Date.now(), fileModified: meta.fileModified || null, lastDiff });
-  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null };
+  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null, ignored };
 }
 
 // ---------- Aviso de cambios en la programación ----------

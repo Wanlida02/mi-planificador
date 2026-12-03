@@ -33,6 +33,8 @@ En el iPhone: Safari → Compartir → **Añadir a pantalla de inicio**, para us
 - **Automática en el ordenador (Edge/Chrome)**: en Teams, en la carpeta del canal, pulsa **Sincronizar** (o *Agregar acceso directo a Mis archivos*) para que OneDrive mantenga una copia local. En ⚙︎ Ajustes → **📌 Elegir y recordar archivo del ordenador** elige esa copia. La app la relee cada vez que se abre y, si cambió, actualiza la programación (y se sincroniza al iPhone mediante Google). Si el navegador pide permiso de nuevo, sale el botón **📄 Releer programación**.
 - *Alternativa*: enlace de iCloud Drive (en Ajustes, apartado plegado), con el Worker del paso 3.
 
+**El año del nombre del archivo manda**: «Programación Anual 2027.xlsx» solo actualiza 2027 aunque traiga otras pestañas (que pueden estar desfasadas); los demás años se conservan. Un archivo sin año en el nombre actualiza todas sus pestañas.
+
 Cuando llegue la de 2027, cárgala igual: se sustituyen los años que traiga el archivo y se conservan los demás.
 Si el Excel cambia, vuelve a cargarlo.
 

@@ -1947,12 +1947,24 @@ $('#quick-add').addEventListener('submit', (e) => {
   toast('Tarea añadida');
 });
 document.addEventListener('keydown', (e) => {
-  if (modal.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
-  if (e.key === 'ArrowLeft') step(-1);
-  else if (e.key === 'ArrowRight') step(1);
-  else if (e.key === 't' || e.key === 'T') $('#today').click();
-  else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); taskModal(null); }
-  else if (e.key === '/' || (e.key === 'f' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); searchModal(); }
+  if (e.defaultPrevented || e.isComposing || modal.open || moveMode) return;
+  const ae = document.activeElement;
+  if (ae && (/INPUT|TEXTAREA|SELECT/.test(ae.tagName) || ae.isContentEditable)) return;
+  // Cmd/Ctrl+F → buscador; cualquier otra combinación con Cmd/Ctrl/Alt es del navegador (nueva ventana, atrás…)
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); searchModal(); return; }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  // ← → y T actúan sobre la pestaña que se ve
+  const nav = {
+    today: { prev: () => $('#today-prev').click(), next: () => $('#today-next').click(), now: () => $('#today-now').click() },
+    projects: { prev: () => shiftPeriod(-1), next: () => shiftPeriod(1), now: () => { periodAnchor = null; renderProjects(); } },
+    week: { prev: () => step(-1), next: () => step(1), now: () => $('#today').click() },
+  }[tab];
+  if (k === 'ArrowLeft' && nav) { e.preventDefault(); nav.prev(); }
+  else if (k === 'ArrowRight' && nav) { e.preventDefault(); nav.next(); }
+  else if (k === 't' && nav) nav.now();
+  else if (k === 'n') { e.preventDefault(); taskModal(null); }
+  else if (k === '/') { e.preventDefault(); searchModal(); }
 });
 let rT;
 window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(() => { render(); }, 120); });

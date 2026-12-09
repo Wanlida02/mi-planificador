@@ -1368,19 +1368,17 @@ function settingsModal() {
   const s = state.settings;
   const w = state.work;
   const nWork = w.events.filter((e) => e.kind === 'trabajo').length;
-  const fileInput = el('input', { type: 'file', accept: '.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const fileInput = el('input', { type: 'file', multiple: true, accept: '.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const initials = el('input', { value: s.initials, style: { width: '80px' } });
   const tS = el('input', { type: 'time', value: s.tripStart }), tE = el('input', { type: 'time', value: s.tripEnd });
   const dS = el('input', { type: 'time', value: s.dayWorkStart }), dE = el('input', { type: 'time', value: s.dayWorkEnd });
-  const workStatus = el('div', { class: 'muted', text: w.importedAt ? `${nWork} días de trabajo de ${s.initials} cargados de “${w.fileName}” (${new Date(w.importedAt).toLocaleString('es-ES')}).` : 'Aún no has cargado ninguna programación.' });
+  const workStatus = el('div', { class: 'muted', style: { whiteSpace: 'pre-line' }, text: w.importedAt ? `${nWork} días de trabajo de ${s.initials} cargados de “${w.fileName}” (${new Date(w.importedAt).toLocaleString('es-ES')}).` : 'Aún no has cargado ninguna programación.' });
   fileInput.addEventListener('change', async () => {
-    const f = fileInput.files[0]; if (!f) return;
+    const files = [...fileInput.files]; fileInput.value = ''; // vaciar: así volver a elegir el mismo archivo también avisa
+    if (!files.length) return;
     workStatus.textContent = 'Leyendo…';
-    try {
-      updateSettings({ initials: initials.value.trim().toUpperCase() || 'FS', tripStart: tS.value, tripEnd: tE.value, dayWorkStart: dS.value, dayWorkEnd: dE.value });
-      const n = await importExcel(await f.arrayBuffer(), f.name);
-      workStatus.textContent = excelMsg(n, f.name);
-    } catch (e) { workStatus.textContent = '⚠︎ ' + e.message; }
+    updateSettings({ initials: initials.value.trim().toUpperCase() || 'FS', tripStart: tS.value, tripEnd: tE.value, dayWorkStart: dS.value, dayWorkEnd: dE.value });
+    workStatus.textContent = await importFiles(files);
   });
 
   // feeds
@@ -1410,7 +1408,7 @@ function settingsModal() {
   const showProxyErr = () => { proxyErr.textContent = proxyError(proxy.value); moveBtn.hidden = !isCalendarLink(proxy.value); };
   proxy.addEventListener('input', showProxyErr);
   const excelLink = el('input', { value: s.excelLink || '', placeholder: 'https://www.icloud.com/iclouddrive/…#Programacion_Anual_2026' });
-  const linkStatus = el('div', { class: 'muted', text: s.excelLink ? `Actualización diaria activa. Última comprobación: ${lastExcelCheck() ? new Date(lastExcelCheck()).toLocaleString('es-ES') : 'nunca'}.` : 'Sin enlace: la programación solo cambia cuando cargas el archivo a mano.' });
+  const linkStatus = el('div', { class: 'muted', style: { whiteSpace: 'pre-line' }, text: s.excelLink ? `Actualización diaria activa. Última comprobación: ${lastExcelCheck() ? new Date(lastExcelCheck()).toLocaleString('es-ES') : 'nunca'}.` : 'Sin enlace: la programación solo cambia cuando cargas el archivo a mano.' });
   const localStatus = el('div', { class: 'muted' });
   LF.getHandle().then((h) => { localStatus.textContent = h ? `📌 Archivo recordado: “${h.name}”. Se relee al abrir la app.` : ''; });
   const localBtn = LF.supported ? el('button', { type: 'button', class: 'btn small', text: '📌 Elegir y recordar archivo del ordenador', onclick: async () => {
@@ -1585,7 +1583,21 @@ function settingsModal() {
 
 const EXCEL_KEY = 'cfs.excelCheck';
 const lastExcelCheck = () => { try { return +localStorage.getItem(EXCEL_KEY) || 0; } catch { return 0; } };
-const excelMsg = (n, name) => `✓ ${n.ignored?.length ? `Solo ${n.years.join(', ')} (por el nombre del archivo; pestañas ${n.ignored.join(', ')} ignoradas): ` : ''}${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.${n.changes === 0 ? ' Sin cambios respecto a la anterior.' : n.changes ? ` ${n.changes} cambio${n.changes > 1 ? 's' : ''} respecto a la anterior.` : ''}`;
+const excelMsg = (n, name) => {
+  const cmp = n.changes ? `📄 ${n.changes} cambio${n.changes > 1 ? 's' : ''} respecto a la anterior (${diffSummary(n.diff)}) — pulsa «Ver cambios» en el aviso de arriba.`
+    : n.changes === 0 ? '✅ Sin cambios respecto a la anterior (de hoy en adelante).' : '';
+  const first = n.firstYears?.length ? `🆕 Primera vez que se carga ${n.firstYears.join(' y ')}: no hay versión anterior con la que comparar.` : '';
+  return [cmp, first].filter(Boolean).join(' ') + `\n✓ ${n.ignored?.length ? `Solo ${n.years.join(', ')} (por el nombre del archivo; pestañas ${n.ignored.join(', ')} ignoradas): ` : ''}${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.`;
+};
+/** Importa uno o varios Excel seguidos (p.ej. 2026 y 2027 a la vez) y devuelve el resumen de cada uno. */
+async function importFiles(files) {
+  const out = [];
+  for (const f of [...files].sort((a, b) => a.name.localeCompare(b.name))) {
+    try { out.push(excelMsg(await importExcel(await f.arrayBuffer(), f.name, { fileModified: f.lastModified }), f.name)); }
+    catch (e) { out.push(`⚠︎ “${f.name}”: ${e.message}`); }
+  }
+  return out.join('\n\n');
+}
 
 /** Descarga el Excel desde el enlace de iCloud Drive (vía proxy). Una vez al día salvo force. */
 const shareUrl = (proxy, link) => `${proxy.trim().replace(/[?&]$/, '')}${proxy.includes('?') ? '&' : '?'}share=${encodeURIComponent(link.trim())}`;
@@ -1638,17 +1650,23 @@ async function updateExcelBtn() {
   btn.textContent = needPerm ? (narrow ? '📄 Releer' : '📄 Releer programación') : (narrow ? `📄 ${days} d` : `📄 Actualizar programación (hace ${days} días)`);
   btn.title = needPerm ? 'Volver a leer el Excel recordado del ordenador' : `La programación se cargó hace ${days} días. Pulsa para elegir el archivo actualizado.`;
 }
-const pickerInput = el('input', { type: 'file', accept: '.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', style: { display: 'none' } });
+const pickerInput = el('input', { type: 'file', multiple: true, accept: '.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', style: { display: 'none' } });
 document.body.append(pickerInput);
 pickerInput.addEventListener('change', async () => {
-  const f = pickerInput.files[0]; if (!f) return;
-  try { const n = await importExcel(await f.arrayBuffer(), f.name); toast(excelMsg(n, f.name), 6000); } catch (e) { toast('⚠︎ ' + e.message, 6000); }
-  pickerInput.value = ''; updateExcelBtn();
+  const files = [...pickerInput.files]; pickerInput.value = '';
+  if (!files.length) return;
+  excelResult(await importFiles(files)); updateExcelBtn();
 });
+function excelResult(text) {
+  const changed = state.work.lastDiff && /📄 \d+ cambio/.test(text);
+  openModal('📄 Programación cargada', [el('div', { class: 'muted', style: { whiteSpace: 'pre-line' }, text: text.replace(/ — pulsa «Ver cambios» en el aviso de arriba\./g, '.') })],
+    [changed ? el('button', { type: 'button', class: 'btn', text: 'Ver cambios', onclick: workDiffModal }) : null,
+     el('button', { type: 'button', class: 'btn primary', text: 'Entendido', onclick: () => { closeModal(); render(); } })].filter(Boolean));
+}
 async function excelBtnClick() {
   const h = await LF.getHandle();
   if (h) {
-    try { const n = await readLocal(h, { force: true, ask: true }); if (n) { toast(excelMsg(n, h.name), 6000); updateExcelBtn(); return; } }
+    try { const n = await readLocal(h, { force: true, ask: true }); if (n) { excelResult(excelMsg(n, h.name)); updateExcelBtn(); return; } }
     catch (e) { toast('⚠︎ No pude leer “' + h.name + '”: ' + e.message + '. Elige el archivo de nuevo.', 6000); }
   }
   pickerInput.click();
@@ -1690,7 +1708,7 @@ async function importExcel(buf, fileName, meta = {}) {
   const diff = prevYears.length ? diffWork(state.work.events, r.events, prevYears, toYMD(new Date())) : null;
   const lastDiff = diff && diff.total ? { ...diff, at: Date.now(), fileName } : state.work.lastDiff || null;
   setWork({ events: [...keep, ...r.events], fileName, importedAt: Date.now(), fileModified: meta.fileModified || null, lastDiff });
-  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null, ignored };
+  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null, diff, firstYears: r.years.filter((y) => !prevYears.includes(y)), ignored };
 }
 
 // ---------- Aviso de cambios en la programación ----------

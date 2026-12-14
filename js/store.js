@@ -12,6 +12,8 @@ const defaults = () => ({
   projects: {},
   vac: { entries: {}, workday: 450, holidays: { nacional: [], local: [], senasa: [] }, importedAt: 0, fileName: '' },
   work: { events: [], fileName: '', importedAt: 0 },
+  // cambios a mano sobre la programación (van encima del Excel; las importaciones no los tocan)
+  workEdits: {},
   settings: {
     feeds: [], proxy: '', initials: 'FS', dayStart: 6, dayEnd: 23,
     tripStart: '07:00', tripEnd: '17:00', dayWorkStart: '07:00', dayWorkEnd: '15:00',
@@ -24,7 +26,7 @@ export const state = load();
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s) { const d = defaults(); return { ...d, ...s, projects: s.projects || {}, vac: { ...d.vac, ...(s.vac || {}) }, settings: { ...d.settings, ...s.settings }, work: { ...d.work, ...s.work } }; }
+    if (s) { const d = defaults(); return { ...d, ...s, projects: s.projects || {}, workEdits: s.workEdits || {}, vac: { ...d.vac, ...(s.vac || {}) }, settings: { ...d.settings, ...s.settings }, work: { ...d.work, ...s.work } }; }
   } catch {}
   return defaults();
 }
@@ -71,6 +73,19 @@ export function updateSettings(patch) {
   state.settingsUpdatedAt = Date.now();
   save();
 }
+/** Cambios a mano del trabajo: op 'add' (día añadido), 'remove' (ya no trabajo) o 'change' (otro horario). */
+export function liveWorkEdits() { return Object.values(state.workEdits).filter((e) => !e.deleted); }
+export function upsertWorkEdit(patch, { silent = false } = {}) {
+  const id = patch.id || uid();
+  state.workEdits[id] = { createdAt: Date.now(), ...(state.workEdits[id]?.deleted ? {} : state.workEdits[id]), ...patch, id, deleted: false, updatedAt: Date.now() };
+  if (!silent) save();
+  return state.workEdits[id];
+}
+export function deleteWorkEdit(id, { silent = false } = {}) {
+  if (!state.workEdits[id] || state.workEdits[id].deleted) return;
+  state.workEdits[id] = { id, deleted: true, updatedAt: Date.now() };
+  if (!silent) save();
+}
 export function setWork(work) { state.work = { ...work }; save(); }
 export function setVac(vac) { state.vac = { ...vac, importedAt: Date.now() }; save(); }
 
@@ -86,6 +101,10 @@ export function mergeRemote(remote) {
     const lp = state.projects[id];
     if (!lp || (rp.updatedAt || 0) > (lp.updatedAt || 0)) { state.projects[id] = rp; changed = true; }
   }
+  for (const [id, re] of Object.entries(remote.workEdits || {})) {
+    const le = state.workEdits[id];
+    if (!le || (re.updatedAt || 0) > (le.updatedAt || 0)) { state.workEdits[id] = re; changed = true; }
+  }
   if ((remote.vac?.importedAt || 0) > (state.vac?.importedAt || 0)) { state.vac = remote.vac; changed = true; }
   if ((remote.work?.importedAt || 0) > (state.work.importedAt || 0)) { state.work = remote.work; changed = true; }
   if ((remote.settingsUpdatedAt || 0) > (state.settingsUpdatedAt || 0)) {
@@ -94,6 +113,7 @@ export function mergeRemote(remote) {
   // purgar papelera de más de 60 días
   const cutoff = Date.now() - 60 * 86400000;
   for (const [id, t] of Object.entries(state.tasks)) if (t.deleted && t.updatedAt < cutoff) delete state.tasks[id];
+  for (const [id, e] of Object.entries(state.workEdits)) if (e.deleted && e.updatedAt < cutoff) delete state.workEdits[id];
   if (changed) save({ sync: false });
   return changed;
 }

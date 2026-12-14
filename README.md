@@ -38,6 +38,8 @@ En el iPhone: Safari → Compartir → **Añadir a pantalla de inicio**, para us
 Cuando llegue la de 2027, cárgala igual: se sustituyen los años que traiga el archivo y se conservan los demás.
 Si el Excel cambia, vuelve a cargarlo.
 
+**Cambios a mano** (lo que te dicen por otras vías y aún no está en el Excel): toca un bloque de trabajo → *Cambiar horario*, *±1 h*, *Mover a otro día* o *Ya no trabajo este día* (también se arrastra y se estira). Para añadir: **＋ Nuevo** (o tocar un hueco) → **💼 Trabajo**, un día o un viaje de varios días. Quedan marcados ✎, cuentan para los solapes con tareas, citas y vacaciones, se sincronizan por Google y las importaciones no los borran: cuando un Excel nuevo ya los recoge se quitan solos, y si dice otra cosa distinta aparece *Revisar* para elegir. Lista completa en ⚙︎ → **✎ Cambios a mano**.
+
 ### 3. Calendarios de iCloud (Familia y Calendar)
 1. iPhone → app Calendario → **Calendarios** → (i) junto a **Familia** → activa **Calendario público** → **Compartir enlace…** → Copiar.
 2. Repite con **Calendar**.

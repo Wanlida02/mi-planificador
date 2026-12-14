@@ -213,7 +213,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 .cal.compact .ev.conflict::after { font-size: 9px; right: 1px; }
 /* táctil: tirador más grande para estirar */
 @media (pointer: coarse) {
-  .ev.task:not(.short) .rz { height: 18px; }
+  .ev.task:not(.short) .rz, .ev.trabajo .rz { height: 18px; }
   .ev.task:not(.short) .rz::after { width: 22px; height: 4px; margin-left: -11px; bottom: 4px; opacity: .45; }
 }
 
@@ -427,3 +427,14 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
   .ev { padding: 2px 4px; font-size: 11px; }
   .cal-head .dh .dnum { font-size: 16px; }
 }
+
+/* ---------- Trabajo editado a mano ---------- */
+.ev.trabajo.manual { border-style: dashed; border-width: 1.5px; }
+.chip.trabajo-off { background: transparent; border: 1px dashed var(--trabajo-bd); color: var(--muted); text-decoration: line-through; }
+.sw.trabajo-off { background: transparent; border: 1px dashed var(--trabajo-bd); }
+.ag-row.trabajo-off { border-left-color: var(--trabajo-bd); background: transparent; color: var(--muted); text-decoration: line-through; border-left-style: dashed; }
+.manual-tag { color: var(--trabajo-ink); font-weight: 500; }
+.wedit { display: grid; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
+.wedit.clash { background: color-mix(in srgb, var(--danger, #d33) 8%, transparent); border-radius: 8px; padding: 8px; }
+.wedit-main { all: unset; cursor: pointer; display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: start; }
+.wedit .seg { justify-content: flex-end; }

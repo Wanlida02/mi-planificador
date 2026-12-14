@@ -1,4 +1,4 @@
-import { state, save, onChange, upsertTask, deleteTask, updateSettings, setWork, setVac, liveTasks, mergeRemote, exportable, CATEGORIES, PRIORITIES, uid, liveProjects, upsertProject, deleteProject, PROJECT_COLORS } from './store.js';
+import { state, save, onChange, upsertTask, deleteTask, updateSettings, setWork, setVac, liveTasks, liveWorkEdits, upsertWorkEdit, deleteWorkEdit, mergeRemote, exportable, CATEGORIES, PRIORITIES, uid, liveProjects, upsertProject, deleteProject, PROJECT_COLORS } from './store.js';
 import { parseProgramacion } from './programacion.js';
 import { refreshFeeds, feedEvents, feedStatus, feedProblems, clearFeedCache } from './feeds.js';
 import * as G from './google.js';
@@ -115,17 +115,179 @@ const projName = (t) => { const pr = projOf(t); return pr && !pr.deleted ? pr.na
 const projColor = (pr) => `var(--p-${pr && !pr.deleted ? pr.color || 'gray' : 'gray'})`;
 
 
+// ======================================================================
+// Programación + cambios a mano (lo que te dicen por otras vías y aún no está en el Excel)
+// ======================================================================
+const dayEditId = (date) => 'd-' + date; // un único «quitar» o «cambiar horario» por día
+/** La programación tal como cuenta para todo (calendario, solapes, vacaciones, huecos): Excel + cambios a mano. */
+function workEvents() {
+  const edits = liveWorkEdits();
+  if (!edits.length) return state.work.events;
+  const byDate = new Map(edits.filter((e) => e.op !== 'add').map((e) => [e.date, e]));
+  const out = [];
+  for (const w of state.work.events) {
+    const ed = w.kind === 'trabajo' ? byDate.get(w.date) : null;
+    if (!ed) out.push(w);
+    else if (ed.op === 'change') out.push({ ...w, id: w.id + '~m', start: ed.start, end: ed.end, manual: ed, orig: w });
+  }
+  for (const e of edits) if (e.op === 'add') out.push({ id: 'm-' + e.id, kind: 'trabajo', date: e.date, start: e.start, end: e.end, title: e.title || 'Trabajo', detail: '', trip: (e.tripDays || 1) > 1, tripDay: e.tripDay || 1, tripDays: e.tripDays || 1, manual: e });
+  return out;
+}
+/** Días de trabajo del Excel que has quitado a mano (se ven tachados, no ocupan). */
+const removedWorkOn = (date) => { const ed = state.workEdits[dayEditId(date)]; return ed && !ed.deleted && ed.op === 'remove' ? state.work.events.filter((w) => w.kind === 'trabajo' && w.date === date) : []; };
+const manualTag = (w) => (w.manual ? (w.manual.op === 'add' ? '✎ Añadido a mano' : `✎ Horario cambiado a mano (Excel: ${w.orig.start}–${w.orig.end})`) : '');
+
+/** Tras un cambio a mano: avisa al momento si choca con tareas, citas, vacaciones u otro trabajo. */
+function warnWorkClashes(dates) {
+  updateConflicts();
+  const cs = conflicts.filter((c) => dates.includes(c.date) && String(c.work.id).match(/^m-|~m$/));
+  if (!cs.length) return false;
+  const c = cs[0];
+  const what = c.kind === 'vacaciones' ? `es ${c.other.title.toLowerCase().startsWith('vacaciones') ? '' : 'día de '}«${c.other.title}»` : `choca con «${c.other.title}»`;
+  toast(`⚠︎ ${fmtDay(c.date)}: el trabajo ${what}${cs.length > 1 ? ` (y ${cs.length - 1} solape${cs.length > 2 ? 's' : ''} más)` : ''}. Míralo en ⚠︎ Solapes.`, 7000);
+  return true;
+}
+/** Cambia el horario de un bloque de trabajo (añadido a mano o del Excel). */
+function workSetHours(w, start, end) {
+  if (w.manual?.op === 'add') upsertWorkEdit({ id: w.manual.id, start, end, conflict: null });
+  else {
+    const orig = w.orig || w;
+    if (start === orig.start && end === orig.end) deleteWorkEdit(dayEditId(w.date));
+    else upsertWorkEdit({ id: dayEditId(w.date), op: 'change', date: w.date, start, end, conflict: null });
+  }
+  if (!warnWorkClashes([w.date])) toast(`Trabajo ${fmtDay(w.date)}: ${start}–${end} ✎`);
+}
+/** Mueve un bloque de trabajo a otro día/hora (si es del Excel: se quita ese día y se añade el nuevo). */
+function workMove(w, date, start) {
+  const dur = hm2min(w.end) - hm2min(w.start), end = min2hm(Math.min(1440, hm2min(start) + dur));
+  if (date === w.date) return workSetHours(w, start, end);
+  if (w.manual?.op === 'add') upsertWorkEdit({ id: w.manual.id, date, start, end, conflict: null });
+  else {
+    upsertWorkEdit({ id: dayEditId(w.date), op: 'remove', date: w.date, start: null, end: null, conflict: null }, { silent: true });
+    upsertWorkEdit({ op: 'add', date, start, end, title: (w.orig || w).title, note: `Movido desde el ${fmtDay(w.date)}` });
+  }
+  if (!warnWorkClashes([date])) toast(`Trabajo → ${fmtDay(date)} ${start}–${end} ✎`);
+}
+/** «Ya no trabajo este día». */
+function workRemove(w) {
+  if (w.manual?.op === 'add') deleteWorkEdit(w.manual.id);
+  else upsertWorkEdit({ id: dayEditId(w.date), op: 'remove', date: w.date, start: null, end: null, conflict: null });
+  toast(`${fmtDay(w.date)}: sin trabajo ✎`);
+}
+function workRestore(date) { deleteWorkEdit(dayEditId(date)); toast(`${fmtDay(date)}: vuelve a contar lo del Excel`); }
+
+/** Cambiar solo el horario de un día de trabajo. */
+function workHoursModal(w) {
+  const start = el('input', { type: 'time', value: w.start }), end = el('input', { type: 'time', value: w.end });
+  const errBox = el('div', { class: 'err' });
+  const orig = w.orig || (w.manual ? null : w);
+  openModal(`🕘 Horario · ${fmtDayLong(w.date)}`, [
+    el('div', { class: 'row2' }, field('Entrada', start), field('Salida', end)),
+    orig ? el('div', { class: 'muted', text: `En el Excel: ${orig.start}–${orig.end}.` }) : null, errBox,
+  ], [el('button', { type: 'button', class: 'btn', text: 'Cancelar', onclick: closeModal }), el('button', { type: 'submit', class: 'btn primary', text: 'Guardar' })], () => {
+    if (!start.value || !end.value || end.value <= start.value) { errBox.textContent = 'La salida tiene que ser después de la entrada.'; return; }
+    closeModal(); workSetHours(w, start.value, end.value);
+  });
+}
+
+/** Ventana para añadir (o editar) trabajo a mano: un día o un viaje de varios días. */
+function workModal(edit = null, preset = {}) {
+  const s = state.settings;
+  const grp = edit?.group ? liveWorkEdits().filter((e) => e.group === edit.group).sort((a, b) => a.date.localeCompare(b.date)) : edit ? [edit] : [];
+  const d0 = grp[0]?.date || preset.date || toYMD(addDays(new Date(), 1));
+  const from = el('input', { type: 'date', value: d0 });
+  const to = el('input', { type: 'date', value: grp.length ? grp[grp.length - 1].date : d0 });
+  const isTrip = () => to.value > from.value;
+  const start = el('input', { type: 'time', value: edit?.start || preset.start || s.dayWorkStart });
+  const end = el('input', { type: 'time', value: edit?.end || (preset.start ? min2hm(Math.min(1440, hm2min(preset.start) + (hm2min(s.dayWorkEnd) - hm2min(s.dayWorkStart)))) : s.dayWorkEnd) });
+  let touched = !!edit || !!preset.start;
+  start.addEventListener('input', () => { touched = true; }); end.addEventListener('input', () => { touched = true; });
+  const syncHours = () => { if (to.value < from.value) to.value = from.value; if (!touched) { start.value = isTrip() ? s.tripStart : s.dayWorkStart; end.value = isTrip() ? s.tripEnd : s.dayWorkEnd; } hint.textContent = isTrip() ? `Viaje de ${Math.round((parseYMD(to.value) - parseYMD(from.value)) / 864e5) + 1} días: este horario cada día.` : 'Un día de trabajo.'; };
+  const title = el('input', { value: edit?.title || 'Trabajo', placeholder: 'Qué es (p. ej. Inspección Málaga)' });
+  const note = el('textarea', { placeholder: '¿Quién te lo dijo? (p. ej. «Me lo dijo Ana por WhatsApp»)' }); note.value = edit?.note || '';
+  const hint = el('div', { class: 'muted' });
+  const errBox = el('div', { class: 'err' });
+  from.addEventListener('change', syncHours); to.addEventListener('change', syncHours);
+  syncHours();
+  const body = [
+    el('div', { class: 'muted', text: 'Para lo que te dicen por otras vías y aún no está en el Excel. Va encima de la programación: las importaciones no lo borran, y cuenta para los avisos de solapes y de vacaciones.' }),
+    title,
+    el('div', { class: 'row2' }, field('Desde', from), field('Hasta (viaje de varios días)', to)),
+    el('div', { class: 'row2' }, field('Entrada', start), field('Salida', end)),
+    hint, field('Nota', note), errBox,
+  ];
+  const foot = [
+    edit ? el('div', { class: 'left' }, el('button', { type: 'button', class: 'btn danger', text: grp.length > 1 ? 'Eliminar viaje' : 'Eliminar', onclick: () => { grp.forEach((e) => deleteWorkEdit(e.id, { silent: true })); save(); closeModal(); toast('Trabajo a mano eliminado'); } })) : null,
+    el('button', { type: 'button', class: 'btn', text: 'Cancelar', onclick: closeModal }),
+    el('button', { type: 'submit', class: 'btn primary', text: 'Guardar' }),
+  ];
+  openModal(edit ? '✎ Editar trabajo a mano' : '💼 Añadir trabajo a mano', body, foot, () => {
+    if (!from.value || !start.value || !end.value) { errBox.textContent = 'Necesita día, entrada y salida.'; return; }
+    if (end.value <= start.value) { errBox.textContent = 'La salida tiene que ser después de la entrada.'; return; }
+    const days = []; for (let d = parseYMD(from.value); toYMD(d) <= to.value; d = addDays(d, 1)) days.push(toYMD(d));
+    if (days.length > 31) { errBox.textContent = 'Como mucho 31 días seguidos.'; return; }
+    grp.forEach((e) => deleteWorkEdit(e.id, { silent: true }));
+    const group = days.length > 1 ? edit?.group || uid() : null;
+    days.forEach((date, i) => upsertWorkEdit({ id: grp[i]?.id, op: 'add', date, start: start.value, end: end.value, title: title.value.trim() || 'Trabajo', note: note.value.trim(), group, tripDay: i + 1, tripDays: days.length, conflict: null }, { silent: true }));
+    save(); closeModal();
+    if (tab === 'week') goTo(parseYMD(days[0]));
+    if (!warnWorkClashes(days)) toast(days.length > 1 ? `Viaje añadido: ${fmtDay(days[0])} → ${fmtDay(days[days.length - 1])} ✎` : `Trabajo añadido: ${fmtDay(days[0])} ${start.value}–${end.value} ✎`);
+  });
+}
+
+/** Lista de todos los cambios a mano (y choques con un Excel nuevo). */
+function workEditsModal() {
+  const edits = liveWorkEdits().sort((a, b) => a.date.localeCompare(b.date));
+  const excelOn = (date) => state.work.events.filter((w) => w.kind === 'trabajo' && w.date === date);
+  const desc = (e) => e.op === 'add' ? `➕ ${e.title || 'Trabajo'} ${e.start}–${e.end}${e.tripDays > 1 ? ` (viaje, día ${e.tripDay}/${e.tripDays})` : ''}` : e.op === 'remove' ? '➖ Ya no trabajo este día' : `🕘 Horario cambiado a ${e.start}–${e.end}`;
+  const rows = edits.map((e) => {
+    const ex = excelOn(e.date);
+    return el('div', { class: `wedit${e.conflict ? ' clash' : ''}` },
+      el('button', { type: 'button', class: 'wedit-main', onclick: () => { closeModal(); switchTab('week'); goTo(parseYMD(e.date)); } },
+        el('b', { class: 'dd', text: fmtDay(e.date) }),
+        el('div', {}, el('div', { text: desc(e) }),
+          el('div', { class: 'muted', text: `Excel: ${ex.length ? ex.map((w) => `${w.title} ${w.start}–${w.end}`).join(', ') : 'sin trabajo'}${e.note ? ' · ' + e.note : ''}` }),
+          e.conflict ? el('div', { class: 'err', text: `⚠︎ El Excel nuevo dice otra cosa para este día: ${e.conflict}` }) : null)),
+      el('div', { class: 'seg' },
+        e.conflict ? el('button', { type: 'button', class: 'btn small', text: 'Quedarme con lo mío', onclick: () => { upsertWorkEdit({ id: e.id, conflict: null }); workEditsModal(); } }) : null,
+        el('button', { type: 'button', class: 'btn small', text: e.conflict ? 'Usar el Excel' : 'Deshacer', onclick: () => { deleteWorkEdit(e.id); edits.length > 1 ? workEditsModal() : closeModal(); } })));
+  });
+  openModal(`✎ Cambios a mano en el trabajo (${edits.length})`, [
+    el('div', { class: 'muted', text: 'Lo que has cambiado a mano encima de la programación. Cuando un Excel nuevo ya lo recoja, el cambio se quita solo.' }),
+    ...(rows.length ? rows : [el('div', { class: 'empty', text: 'No hay cambios a mano.' })]),
+  ], [el('button', { type: 'button', class: 'btn primary', text: 'Cerrar', onclick: closeModal })]);
+}
+
+/** Al importar: quita los cambios a mano que el Excel ya recoge y marca los que chocan. */
+function reconcileWorkEdits(newEvents, years, diff) {
+  const changedDates = diff ? new Set([...diff.added, ...diff.removed, ...diff.changed].map((x) => x.date)) : null;
+  let done = 0, clash = 0;
+  for (const e of liveWorkEdits()) {
+    if (!years.includes(+e.date.slice(0, 4))) continue;
+    const ex = newEvents.filter((w) => w.kind === 'trabajo' && w.date === e.date);
+    const same = ex.some((w) => w.start === e.start && w.end === e.end);
+    const resolved = e.op === 'remove' ? !ex.length : same;
+    if (resolved) { deleteWorkEdit(e.id, { silent: true }); done++; continue; }
+    // ¿choque? el Excel dice algo para ese día que no coincide (y ha cambiado ese día, o es la primera vez que lo vemos)
+    const excelSays = ex.length ? ex.map((w) => `${w.title} ${w.start}–${w.end}`).join(', ') : 'sin trabajo';
+    const relevant = e.op === 'add' ? ex.length > 0 : e.op === 'change' ? !ex.length || !changedDates || changedDates.has(e.date) : !changedDates || changedDates.has(e.date);
+    if (relevant) { upsertWorkEdit({ id: e.id, conflict: excelSays }, { silent: true }); clash++; }
+  }
+  return { done, clash };
+}
+
 /** Bloques ocupados/visibles de un día. */
 function itemsForDay(dateStr, fe) {
   const timed = [], allDay = [];
   const vd = state.settings.vacShow !== false ? vacationOn(state.vac, dateStr) : null;
   // los festivos que ya trae el Excel no se repiten
   if (vd && !(vd.kind === 'vacfest' && state.work.events.some((w) => w.date === dateStr && w.kind === 'festivo'))) allDay.push({ type: vd.kind, title: vd.title, date: dateStr, allDay: true, ref: { id: 'vac:' + dateStr, vac: vd } });
-  for (const w of state.work.events) {
+  for (const w of workEvents()) {
     if (w.date !== dateStr) continue;
     if (w.kind === 'festivo') allDay.push({ type: 'festivo', title: w.title, date: dateStr, ref: w });
-    else timed.push({ type: 'trabajo', date: dateStr, s: hm2min(w.start), e: hm2min(w.end), title: w.title, sub: [w.trip ? `Viaje ${w.tripDay}/${w.tripDays}` : 'Trabajo', w.detail].filter(Boolean).join(' · '), ref: w });
+    else timed.push({ type: 'trabajo', date: dateStr, s: hm2min(w.start), e: hm2min(w.end), title: (w.manual ? '✎ ' : '') + w.title, sub: [w.trip ? `Viaje ${w.tripDay}/${w.tripDays}` : 'Trabajo', w.detail, w.manual ? 'a mano' : ''].filter(Boolean).join(' · '), ref: w });
   }
+  for (const w of removedWorkOn(dateStr)) allDay.push({ type: 'trabajo-off', title: `Sin trabajo (${w.title})`, date: dateStr, allDay: true, ref: { id: 'off:' + dateStr, off: w } });
   const d0 = parseYMD(dateStr), d1 = addDays(d0, 1);
   for (const f of fe) {
     if (!(f.start < d1 && f.end > d0)) continue;
@@ -224,6 +386,12 @@ function renderBlock(it) {
       const ev = it.ref, pseudo = { id: ev.id, title: ev.title, duration: evDur(ev), start: min2hm(it.s) };
       b.addEventListener('pointerdown', (e) => { lastPointerType = e.pointerType; press(e, { type: 'move', task: pseudo, event: ev, el: b }); });
     }
+    if (it.type === 'trabajo') { // el trabajo también se arrastra y se estira (queda como cambio a mano ✎)
+      const w = it.ref, pseudo = { id: w.id, title: it.title, duration: hm2min(w.end) - hm2min(w.start), start: w.start };
+      b.classList.add('movable'); if (w.manual) b.classList.add('manual');
+      b.addEventListener('pointerdown', (e) => { lastPointerType = e.pointerType; if (e.target.closest('.rz')) return; press(e, { type: 'move', task: pseudo, work: w, el: b }); });
+      b.append(el('div', { class: 'rz', onpointerdown: (e) => { lastPointerType = e.pointerType; press(e, { type: 'resize', task: pseudo, work: w, el: b }); } }));
+    }
     return b;
   }
   const t = it.task;
@@ -306,7 +474,7 @@ let conflicts = [], conflictIds = new Set();
 function computeConflicts() {
   const from = new Date(); from.setHours(0, 0, 0, 0);
   const today = toYMD(from);
-  const work = state.work.events.filter((w) => w.kind === 'trabajo' && w.date >= today);
+  const work = workEvents().filter((w) => w.kind === 'trabajo' && w.date >= today);
   if (!work.length) return [];
   const to = addDays(parseYMD(work.reduce((m, w) => (w.date > m ? w.date : m), today)), 1);
   const fe = calEvents(from, to).filter((f) => !f.allDay);
@@ -440,6 +608,12 @@ function renderNotice() {
   const n = $('#notice');
   const probs = feedProblems();
   const wd = checkWorkDiff();
+  const clashes = liveWorkEdits().filter((e) => e.conflict).length;
+  if (!probs.length && !wd && clashes) {
+    n.hidden = false; n.classList.add('info');
+    n.replaceChildren(el('span', { text: `✎ ${clashes} cambio${clashes > 1 ? 's' : ''} a mano no coincide${clashes > 1 ? 'n' : ''} con el Excel nuevo` }), el('button', { type: 'button', class: 'btn small', text: 'Revisar', onclick: workEditsModal }));
+    return;
+  }
   if (!probs.length && wd) {
     n.hidden = false; n.classList.add('info');
     n.replaceChildren(el('span', { text: `📄 La programación ha cambiado: ${diffSummary(wd)}` }), el('button', { type: 'button', class: 'btn small', text: 'Ver cambios', onclick: workDiffModal }));
@@ -639,7 +813,7 @@ function searchAll(q) {
     if (!hit(t.title, t.notes, nm, t.category)) continue;
     out.push({ kind: isBlock(t) ? 'block' : isProj(t) ? 'project' : 'task', date: t.date || t.due || '', time: t.start ? `${t.start}–${endHM(hm2min(t.start) + (t.duration || 60))}` : t.due ? 'Fecha límite' : 'Sin fecha', title: (isBlock(t) ? '🔒 ' : isProj(t) ? '◆ ' + nm + (t.title ? ' · ' : '') : t.done ? '✓ ' : '☐ ') + (t.title || ''), sub: isBlock(t) ? 'Bloqueo de agenda' : isProj(t) ? 'Proyecto' : t.done ? 'Tarea hecha' : 'Tarea', task: t });
   }
-  for (const w of state.work.events) if (hit(w.title, w.detail, w.kind === 'festivo' ? 'festivo' : 'trabajo')) out.push({ kind: w.kind === 'festivo' ? 'festivo' : 'trabajo', date: w.date, time: w.kind === 'festivo' ? 'Todo el día' : `${w.start}–${w.end}`, title: w.title, sub: w.kind === 'festivo' ? 'Festivo' : [w.trip ? `Viaje ${w.tripDay}/${w.tripDays}` : 'Trabajo', w.detail].filter(Boolean).join(' · '), it: w.kind === 'festivo' ? null : { type: 'trabajo', date: w.date, s: hm2min(w.start), e: hm2min(w.end), title: w.title, sub: w.detail, ref: w } });
+  for (const w of workEvents()) if (hit(w.title, w.detail, w.kind === 'festivo' ? 'festivo' : 'trabajo')) out.push({ kind: w.kind === 'festivo' ? 'festivo' : 'trabajo', date: w.date, time: w.kind === 'festivo' ? 'Todo el día' : `${w.start}–${w.end}`, title: w.title, sub: w.kind === 'festivo' ? 'Festivo' : [w.trip ? `Viaje ${w.tripDay}/${w.tripDays}` : 'Trabajo', w.detail].filter(Boolean).join(' · '), it: w.kind === 'festivo' ? null : { type: 'trabajo', date: w.date, s: hm2min(w.start), e: hm2min(w.end), title: w.title, sub: w.detail, ref: w } });
   const today = toYMD(new Date());
   // primero lo próximo (de hoy en adelante, en orden), después lo pasado (lo más reciente primero)
   out.sort((a, b) => { const fa = !a.date || a.date >= today, fb = !b.date || b.date >= today; if (fa !== fb) return fa ? -1 : 1; return fa ? (a.date || '9').localeCompare(b.date || '9') || a.time.localeCompare(b.time) : b.date.localeCompare(a.date); });
@@ -903,7 +1077,9 @@ function abortDrag() { cleanupDrag(); drag = null; render(); }
 
 function endDrag() {
   const d = drag; cleanupDrag(); drag = null;
+  if (d.type === 'resize' && d.work) { if (d.duration && d.duration !== d.task.duration) workSetHours(d.work, d.work.start, min2hm(Math.min(1440, hm2min(d.work.start) + d.duration))); else render(); return; }
   if (d.type === 'resize') { if (d.duration) upsertTask({ id: d.task.id, duration: d.duration }); else render(); return; }
+  if (d.target && d.work) { if (d.target.date === d.work.date && d.target.start === d.work.start) render(); else workMove(d.work, d.target.date, d.target.start); return; }
   if (d.type === 'create') { if (d.e > d.s) taskModal(null, { date: d.col.dataset.date, start: min2hm(d.s), duration: d.e - d.s }); return; }
   if (d.target && d.event) {
     const st = parseYMD(d.target.date); st.setMinutes(hm2min(d.target.start));
@@ -1175,7 +1351,10 @@ function taskModal(t, preset = {}) {
     field('Categoría', seg([...CATEGORIES.map((c) => ({ id: c, label: c })), { id: '', label: 'Ninguna' }], cat, (v) => { cat = v; })),
     projects.length ? field('Proyecto (opcional: su tiempo cuenta para el proyecto)', taskProj) : null,
     el('div', { class: 'row2' }, field('Fecha límite', due), el('label', { class: 'chk', style: { alignSelf: 'end', paddingBottom: '8px' } }, done, ' Hecha')));
-  const kindSeg = seg([{ id: 'task', label: '☐ Tarea' }, { id: 'block', label: '🔒 Bloqueo' }, { id: 'project', label: '◆ Proyecto' }], kind, (v) => { kind = v; applyKind(); });
+  const kindSeg = seg([{ id: 'task', label: '☐ Tarea' }, { id: 'block', label: '🔒 Bloqueo' }, { id: 'project', label: '◆ Proyecto' }, ...(isNew ? [{ id: 'work', label: '💼 Trabajo' }] : [])], kind, (v) => {
+    if (v === 'work') { workModal(null, { date: date.value || undefined, start: date.value && start.value ? start.value : undefined }); return; }
+    kind = v; applyKind();
+  });
   const body = [
     kindSeg, hint, title,
     projSection,
@@ -1219,7 +1398,7 @@ function taskModal(t, preset = {}) {
   if (preset.focusSchedule) setTimeout(() => date.focus(), 50); else if (isNew && kind !== 'project') setTimeout(() => title.focus(), 50);
 }
 
-const CAT_LABEL = { trabajo: 'Trabajo · programación anual', familia: 'Luna / familia', personal: 'Personal', festivo: 'Festivo', task: 'Tarea', vac: 'Calendario de vacaciones', vacap: 'Calendario de vacaciones', vacfest: 'Calendario de vacaciones' };
+const CAT_LABEL = { trabajo: 'Trabajo · programación anual', familia: 'Luna / familia', personal: 'Personal', festivo: 'Festivo', 'trabajo-off': 'Trabajo quitado a mano', task: 'Tarea', vac: 'Calendario de vacaciones', vacap: 'Calendario de vacaciones', vacfest: 'Calendario de vacaciones' };
 const endHM = (e) => (e >= 1440 ? '24:00' : min2hm(e));
 
 /** Detalle de un evento del calendario (iCloud, trabajo, festivo) o de una tarea. */
@@ -1234,6 +1413,14 @@ function detailSheet(it) {
   if (it.type === 'trabajo') {
     if (f.detail) body.push(el('div', {}, el('b', { text: 'Equipo: ' }), f.detail));
     if (f.trip) body.push(el('div', { text: `Viaje de ${f.tripDays} días (día ${f.tripDay} de ${f.tripDays})` }));
+    if (f.manual) body.push(el('div', { class: 'manual-tag', text: manualTag(f) + (f.manual.note ? ` · ${f.manual.note}` : '') }));
+    if (f.manual?.conflict) body.push(el('div', { class: 'err', text: `⚠︎ El Excel nuevo dice otra cosa para este día: ${f.manual.conflict}` }));
+  }
+  if (it.type === 'trabajo-off') {
+    const w = f.off, ed = state.workEdits[dayEditId(it.date)];
+    body.push(el('div', { text: `Según el Excel: ${w.title} ${w.start}–${w.end}${w.detail ? ' · ' + w.detail : ''}` }),
+      el('div', { class: 'manual-tag', text: '✎ Quitado a mano: no cuenta como ocupado ni para los solapes.' + (ed?.note ? ' · ' + ed.note : '') }));
+    if (ed?.conflict) body.push(el('div', { class: 'err', text: `⚠︎ El Excel nuevo dice otra cosa para este día: ${ed.conflict}` }));
   }
   if (f.location) body.push(el('div', {}, '📍 ', f.location));
   if (f.description) body.push(el('div', { class: 'sheet-desc', text: f.description }));
@@ -1256,10 +1443,22 @@ function detailSheet(it) {
   } else if (f.feed) {
     body.push(el('div', { class: 'muted', text: 'Para moverlo desde aquí, activa «Mover eventos de iCloud» en Ajustes.' }));
   }
-  if (it.type === 'trabajo') body.push(el('div', { class: 'muted', text: 'Viene de la programación anual (Excel): no se edita aquí.' }));
+  if (it.type === 'trabajo') {
+    const act = (label, fn, cls = '') => el('button', { type: 'button', class: `btn ${cls}`, text: label, onclick: fn });
+    const shiftH = (min) => { closeModal(); workSetHours(f, min2hm(Math.max(0, hm2min(f.start) + min)), min2hm(Math.min(1440, hm2min(f.end) + min))); };
+    body.push(el('div', { class: 'sheet-actions' },
+      el('div', { class: 'sheet-row' },
+        act('🕘 Cambiar horario', () => { closeModal(); workHoursModal(f); }, 'primary'),
+        act(f.manual?.op === 'add' ? '🗑 Quitar este día' : '✕ Ya no trabajo este día', () => { closeModal(); workRemove(f); }, 'danger')),
+      el('div', { class: 'sheet-row' }, act('− 1 h', () => shiftH(-60)), act('+ 1 h', () => shiftH(60)), act('⇄ Mover a otro día', () => { closeModal(); enterWorkMove(f); })),
+      f.manual?.op === 'change' ? act(`↺ Volver al horario del Excel (${f.orig.start}–${f.orig.end})`, () => { closeModal(); workRestore(f.date); }) : null,
+      f.manual?.op === 'add' ? act(f.manual.group ? '✎ Editar viaje' : '✎ Editar', () => { closeModal(); workModal(f.manual); }) : null));
+    body.push(el('div', { class: 'muted', text: f.manual ? 'Cambio a mano: se mantiene aunque importes otra programación, y se quita solo cuando el Excel ya lo recoja.' : 'Viene de la programación anual (Excel). Si te han dicho otra cosa, cámbialo aquí: queda marcado ✎ y el Excel no lo pisa. También puedes arrastrarlo o estirarlo desde el borde.' }));
+  }
+  if (it.type === 'trabajo-off') body.push(el('div', { class: 'sheet-actions' }, el('button', { type: 'button', class: 'btn primary', text: '↺ Volver a ponerlo (trabajo según el Excel)', onclick: () => { closeModal(); workRestore(it.date); } })));
   if (f.vac) body.push(el('div', { class: 'muted', text: 'Viene de tu calendario de vacaciones (se cambia allí y se vuelve a importar). Solo se cruza con el trabajo: si te programan trabajo este día, sale en los avisos de solapes.' }));
   openModal(it.title, body, [
-    it.type !== 'festivo' ? el('button', { type: 'button', class: 'btn', text: '+ Tarea relacionada', onclick: () => taskModal(null, { title: it.title, due: it.date }) }) : null,
+    !['festivo', 'trabajo-off'].includes(it.type) ? el('button', { type: 'button', class: 'btn', text: '+ Tarea relacionada', onclick: () => taskModal(null, { title: it.title, due: it.date }) }) : null,
     el('button', { type: 'button', class: 'btn primary', text: 'Cerrar', onclick: closeModal }),
   ], null, { sheet: true });
 }
@@ -1324,12 +1523,29 @@ function enterMoveMode(id, ev) {
     el('button', { type: 'button', class: 'btn small', text: 'Cancelar', onclick: exitMoveMode }));
   bar.hidden = false;
 }
+function enterWorkMove(w) {
+  moveMode = { work: w };
+  if (tab !== 'week') switchTab('week');
+  goTo(parseYMD(w.date));
+  document.body.classList.add('move-mode');
+  const bar = $('#movebar');
+  bar.replaceChildren(el('span', {}, 'Toca el día y la hora de entrada para «', el('b', { text: w.title }), '» (puedes cambiar de semana con ‹ ›)'),
+    el('button', { type: 'button', class: 'btn small', text: 'Cancelar', onclick: exitMoveMode }));
+  bar.hidden = false;
+}
 function exitMoveMode() { moveMode = null; document.body.classList.remove('move-mode'); $('#movebar').hidden = true; }
 const placeAt = (e) => {
   if (!moveMode) return;
   const col = e.target.closest?.('.day-col') || colAt(e.clientX, e.clientY);
   if (!col) return;
   e.stopPropagation(); e.preventDefault();
+  if (moveMode.work) {
+    const w = moveMode.work, dur = hm2min(w.end) - hm2min(w.start);
+    const m = Math.max(0, Math.min(1440 - dur, Math.floor(minAt(col, e.clientY) / SNAP) * SNAP));
+    exitMoveMode();
+    workMove(w, col.dataset.date, min2hm(m));
+    return;
+  }
   if (moveMode.event) {
     const ev = moveMode.event, dur = evDur(ev);
     const m = Math.max(0, Math.min(1440 - dur, Math.floor(minAt(col, e.clientY) / SNAP) * SNAP));
@@ -1499,6 +1715,9 @@ function settingsModal() {
     el('div', { class: 'section', style: { borderTop: 0, paddingTop: 0 } }, el('h3', { text: '📄 Programación anual (Excel)' }),
       el('div', { class: 'muted', text: 'Elige el Excel de la programación (descargado de Teams). Se marcan los días con tus iniciales: viaje de varios días y jornada de un día. Las celdas tachadas se ignoran. El año del nombre del archivo manda: «…2027.xlsx» solo actualiza 2027 aunque traiga otras pestañas, y se conservan los demás años.' }),
       fileInput, workStatus,
+      el('div', { class: 'seg' },
+        el('button', { type: 'button', class: 'btn small', text: '💼 Añadir trabajo a mano', onclick: () => workModal() }),
+        el('button', { type: 'button', class: 'btn small', text: `✎ Cambios a mano (${liveWorkEdits().length})${liveWorkEdits().some((e) => e.conflict) ? ' ⚠︎' : ''}`, onclick: workEditsModal })),
       localBtn ? el('div', { class: 'muted', text: 'En el ordenador del trabajo (Edge/Chrome): si sincronizas la carpeta de Teams con OneDrive, elige aquí el archivo sincronizado y la app lo releerá sola cada vez que la abras.' }) : null,
       localBtn, localStatus,
       el('div', { class: 'row2' }, field('Recordarme actualizarla cada (días)', reminder), el('span')),
@@ -1587,7 +1806,8 @@ const excelMsg = (n, name) => {
   const cmp = n.changes ? `📄 ${n.changes} cambio${n.changes > 1 ? 's' : ''} respecto a la anterior (${diffSummary(n.diff)}) — pulsa «Ver cambios» en el aviso de arriba.`
     : n.changes === 0 ? '✅ Sin cambios respecto a la anterior (de hoy en adelante).' : '';
   const first = n.firstYears?.length ? `🆕 Primera vez que se carga ${n.firstYears.join(' y ')}: no hay versión anterior con la que comparar.` : '';
-  return [cmp, first].filter(Boolean).join(' ') + `\n✓ ${n.ignored?.length ? `Solo ${n.years.join(', ')} (por el nombre del archivo; pestañas ${n.ignored.join(', ')} ignoradas): ` : ''}${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.`;
+  const ed = n.edits?.done || n.edits?.clash ? `\n✎ ${n.edits.done ? `El Excel ya recoge ${n.edits.done} de tus cambios a mano (quitados).` : ''}${n.edits.done && n.edits.clash ? ' ' : ''}${n.edits.clash ? `⚠︎ ${n.edits.clash} cambio${n.edits.clash > 1 ? 's' : ''} a mano no coincide${n.edits.clash > 1 ? 'n' : ''} con el Excel nuevo: revísalo${n.edits.clash > 1 ? 's' : ''} en «Cambios a mano».` : ''}` : '';
+  return [cmp, first].filter(Boolean).join(' ') + ed + `\n✓ ${n.ignored?.length ? `Solo ${n.years.join(', ')} (por el nombre del archivo; pestañas ${n.ignored.join(', ')} ignoradas): ` : ''}${n.work} días de trabajo, ${n.fest} festivos (${n.years.join(', ')})${n.cancelled ? ` · ${n.cancelled} cancelados (tachados) ignorados` : ''} — “${name}”, ${new Date().toLocaleString('es-ES')}.`;
 };
 /** Importa uno o varios Excel seguidos (p.ej. 2026 y 2027 a la vez) y devuelve el resumen de cada uno. */
 async function importFiles(files) {
@@ -1660,7 +1880,8 @@ pickerInput.addEventListener('change', async () => {
 function excelResult(text) {
   const changed = state.work.lastDiff && /📄 \d+ cambio/.test(text);
   openModal('📄 Programación cargada', [el('div', { class: 'muted', style: { whiteSpace: 'pre-line' }, text: text.replace(/ — pulsa «Ver cambios» en el aviso de arriba\./g, '.') })],
-    [changed ? el('button', { type: 'button', class: 'btn', text: 'Ver cambios', onclick: workDiffModal }) : null,
+    [liveWorkEdits().some((e) => e.conflict) ? el('button', { type: 'button', class: 'btn', text: '✎ Cambios a mano', onclick: workEditsModal }) : null,
+     changed ? el('button', { type: 'button', class: 'btn', text: 'Ver cambios', onclick: workDiffModal }) : null,
      el('button', { type: 'button', class: 'btn primary', text: 'Entendido', onclick: () => { closeModal(); render(); } })].filter(Boolean));
 }
 async function excelBtnClick() {
@@ -1707,8 +1928,9 @@ async function importExcel(buf, fileName, meta = {}) {
   const prevYears = r.years.filter((y) => state.work.events.some((e) => e.kind === 'trabajo' && +e.date.slice(0, 4) === y));
   const diff = prevYears.length ? diffWork(state.work.events, r.events, prevYears, toYMD(new Date())) : null;
   const lastDiff = diff && diff.total ? { ...diff, at: Date.now(), fileName } : state.work.lastDiff || null;
+  const edits = reconcileWorkEdits(r.events, r.years, diff);
   setWork({ events: [...keep, ...r.events], fileName, importedAt: Date.now(), fileModified: meta.fileModified || null, lastDiff });
-  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null, diff, firstYears: r.years.filter((y) => !prevYears.includes(y)), ignored };
+  return { work: r.events.filter((e) => e.kind === 'trabajo').length, fest: r.events.filter((e) => e.kind === 'festivo').length, years: r.years, cancelled: r.cancelled.length, changes: diff ? diff.total : null, diff, firstYears: r.years.filter((y) => !prevYears.includes(y)), ignored, edits };
 }
 
 // ---------- Aviso de cambios en la programación ----------

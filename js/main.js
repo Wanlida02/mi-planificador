@@ -23,6 +23,7 @@ let lastPointerType = 'mouse';
 // Utilidades de calendario
 // ======================================================================
 const VIEW_KEY = 'cfs.view', ZOOM_KEY = 'cfs.zoom';
+const APP_VERSION = 'v19'; // igual que VERSION en sw.js
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const ZMIN = 26, ZMAX = 130;
@@ -1137,7 +1138,7 @@ function toggleDone(t) {
   if (t.google) pushGoogleDone(t.id);
 }
 /** Tareas de Google Tasks cuyo «hecha» aún no ha llegado a Google. */
-const gPending = () => liveTasks().filter((t) => t.google && (t.google.gDone === undefined ? t.done : !!t.done !== !!t.google.gDone));
+const gPending = () => { let gone; try { gone = new Set(JSON.parse(localStorage.getItem('cfs.gtStatus'))?.missing || []); } catch { gone = new Set(); } return liveTasks().filter((t) => t.google && !gone.has(t.google.taskId) && (t.google.gDone === undefined ? t.done : !!t.done !== !!t.google.gDone)); };
 /** Envía a Google Tasks el estado hecha/pendiente de una tarea. Si no puede ahora, queda pendiente y se reintenta al sincronizar. */
 async function pushGoogleDone(id) {
   const t = state.tasks[id];
@@ -1780,6 +1781,8 @@ function settingsModal() {
     el('div', { class: 'section' }, el('h3', { text: '🔄 Google (Tasks + sincronización)' }),
       field('Client ID de OAuth (ver README)', clientId), clientErr, gState,
       el('label', { class: 'chk', style: { color: 'var(--text)' } }, gtAuto, ' Traer automáticamente mis tareas de Google Tasks (las que tienen fecha salen ese día, arriba)'),
+      (() => { const np = gPending().length, st = gtStatus(); return el('div', { class: np ? 'err' : 'muted', text: np ? `⏳ ${np} tarea${np > 1 ? 's' : ''} hecha${np > 1 ? 's' : ''} sin pasar a Google Tasks.` : `✓ Lo marcado como hecho está al día en Google Tasks${st ? ` (comprobado ${new Date(st.at).toLocaleString('es-ES')})` : ''}.` }); })(),
+      el('div', { class: 'seg' }, el('button', { type: 'button', class: 'btn small', text: '✓ Ver tareas hechas y su estado en Google', onclick: gtasksStatusModal })),
       el('div', { class: 'muted', text: 'Google Tasks no comparte la hora de las tareas (solo el día): ponle la hora aquí tocándola → «Elegir hueco».' }),
       el('div', { class: 'seg' },
         el('button', { type: 'button', class: 'btn small', text: G.isSignedIn() ? 'Volver a conectar' : 'Conectar con Google', onclick: async () => { saveClient(); try { await G.signIn(getClientId()); gState.textContent = '✓ Conectado.'; await syncNow(true); vacMsg(); } catch (e) { gState.textContent = '⚠︎ ' + e.message; } } }),
@@ -1795,7 +1798,7 @@ function settingsModal() {
   ];
   const saveClient = () => { const v = normalizeClientId(clientId.value); clientId.value = v; try { localStorage.setItem(CLIENT_KEY, v); } catch {} G.setClientId(v); };
   showProxyErr();
-  openModal('Ajustes', body, [
+  openModal('Ajustes', [...body, el('div', { class: 'muted', style: { textAlign: 'center', marginTop: '8px' }, text: `Versión de la app: ${APP_VERSION}` })], [
     el('button', { type: 'button', class: 'btn', text: 'Cancelar', onclick: closeModal }),
     el('button', { type: 'submit', class: 'btn primary', text: 'Guardar' }),
   ], async () => {
@@ -2031,6 +2034,25 @@ function setSync(st, msg) {
   $('#sync-btn').classList.toggle('attn', st === 'pending' || st === 'err');
   $('#sync-btn').title = msg || 'Sincronizar con Google (Tasks y copia en Drive)';
 }
+const GT_STATUS = 'cfs.gtStatus';
+const gtStatus = () => { try { return JSON.parse(lsGet(GT_STATUS)) || null; } catch { return null; } };
+/** Estado, tarea a tarea, de lo marcado como hecho frente a Google Tasks. */
+function gtasksStatusModal() {
+  const st = gtStatus(), missing = new Set(st?.missing || []);
+  const tasks = liveTasks().filter((t) => t.google && (t.done || missing.has(t.google.taskId) || (t.google.gDone !== undefined && !!t.done !== !!t.google.gDone)))
+    .sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
+  const stateOf = (t) => missing.has(t.google.taskId) ? ['gone', '✕ Ya no está en Google Tasks (borrada o movida de lista)']
+    : (t.google.gDone === undefined ? !t.done : !!t.done === !!t.google.gDone) ? ['ok', t.done ? '✓ Hecha también en Google' : '✓ Pendiente también en Google']
+    : ['wait', t.done ? '⏳ Falta marcarla en Google' : '⏳ Falta desmarcarla en Google'];
+  const rows = tasks.map((t) => { const [k, txt] = stateOf(t); return el('div', { class: `gt-row ${k}` }, el('div', { class: 't', text: t.title }), el('div', { class: 'muted', text: txt + (t.doneAt ? ` · hecha ${new Date(t.doneAt).toLocaleDateString('es-ES')}` : '') })); });
+  const nWait = tasks.filter((t) => stateOf(t)[0] === 'wait').length;
+  openModal('Google Tasks: tareas hechas', [
+    el('div', { class: 'muted', text: st ? `Última comprobación con Google: ${new Date(st.at).toLocaleString('es-ES')}.` : 'Aún no se ha comprobado con Google en este dispositivo.' }),
+    el('div', { class: nWait ? 'err' : 'muted', text: nWait ? `${nWait} sin pasar a Google: pulsa «Sincronizar ahora».` : 'Todo al día con Google Tasks.' }),
+    ...(rows.length ? rows : [el('div', { class: 'empty', text: 'No hay tareas de Google Tasks marcadas como hechas.' })]),
+  ], [el('button', { type: 'button', class: 'btn', text: 'Cerrar', onclick: closeModal }),
+    el('button', { type: 'button', class: 'btn primary', text: '↻ Sincronizar ahora', onclick: async () => { closeModal(); await syncNow(true); gtasksStatusModal(); } })]);
+}
 /** Trae automáticamente las tareas de Google Tasks (nuevas, cambios, completadas y borradas). Devuelve cuántas son nuevas. */
 async function syncGoogleTasks() {
   if (!G.isSignedIn()) return { added: 0, pushed: 0 };
@@ -2038,9 +2060,10 @@ async function syncGoogleTasks() {
   const lists = await G.listTaskLists();
   const byGid = new Map(Object.values(state.tasks).filter((t) => t.google?.taskId).map((t) => [t.google.taskId, t]));
   let added = 0, changed = 0, pushed = 0, failed = 0, i = 0;
-  const now = Date.now();
+  const now = Date.now(), seen = new Set();
   for (const l of lists) {
     for (const g of await G.listTasks(l.id, { all: true })) {
+      seen.add(g.id);
       const loc = byGid.get(g.id);
       const due = g.due ? g.due.slice(0, 10) : '';
       const done = g.status === 'completed';
@@ -2075,7 +2098,10 @@ async function syncGoogleTasks() {
   }
   if (added || changed) { save({ sync: false }); G.driveSave(exportable()).catch(() => {}); }
   if (failed) toast(`⚠︎ ${failed} tarea(s) no se pudieron marcar en Google Tasks; se reintentará en la próxima sincronización`, 5000);
-  return { added, pushed };
+  // tareas de Google que ya no aparecen allí (borradas o movidas de lista): no se pueden marcar
+  const missing = liveTasks().filter((t) => t.google && !seen.has(t.google.taskId)).map((t) => t.google.taskId);
+  lsSet(GT_STATUS, JSON.stringify({ at: Date.now(), pushed, failed, missing }));
+  return { added, pushed, failed, missing: missing.length };
 }
 
 /** Lee de Drive el archivo que guarda el artefacto de vacaciones y lo importa si es nuevo. */
@@ -2103,8 +2129,10 @@ async function syncNow(interactive = false) {
     const remote = await G.driveLoad();
     if (mergeRemote(remote)) render();
     await G.driveSave(exportable());
-    const { added: n, pushed } = await syncGoogleTasks().catch((e) => { toast('Google Tasks: ' + e.message, 5000); return { added: 0, pushed: 0 }; });
-    if (pushed) toast(`✓ ${pushed} tarea${pushed > 1 ? 's' : ''} actualizada${pushed > 1 ? 's' : ''} en Google Tasks`, 4000);
+    let gtErr = null;
+    const { added: n, pushed, failed } = await syncGoogleTasks().catch((e) => { gtErr = e; toast('Google Tasks: ' + e.message, 6000); return { added: 0, pushed: 0, failed: 0 }; });
+    if (pushed) toast(`✓ ${pushed} tarea${pushed > 1 ? 's' : ''} marcada${pushed > 1 ? 's' : ''} en Google Tasks`, 6000);
+    else if (interactive && !gtErr && !failed) toast('✓ Sincronizado · Google Tasks al día (nada pendiente de marcar)', 4000);
     await syncVacationsFromDrive().catch((e) => toast('Vacaciones (Drive): ' + e.message, 5000));
     if (n) toast(`📥 ${n} tarea${n > 1 ? 's' : ''} nueva${n > 1 ? 's' : ''} de Google Tasks`, 4000);
     setSync('ok', 'Sincronizado ' + new Date().toLocaleTimeString('es-ES'));

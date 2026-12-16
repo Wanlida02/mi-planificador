@@ -438,3 +438,7 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
 .wedit.clash { background: color-mix(in srgb, var(--danger, #d33) 8%, transparent); border-radius: 8px; padding: 8px; }
 .wedit-main { all: unset; cursor: pointer; display: grid; grid-template-columns: 74px 1fr; gap: 8px; align-items: start; }
 .wedit .seg { justify-content: flex-end; }
+.gt-row { padding: 8px 0; border-top: 1px solid var(--line); }
+.gt-row .t { font-weight: 500; }
+.gt-row.wait .muted { color: var(--danger); }
+.gt-row.gone .muted { color: var(--muted); font-style: italic; }

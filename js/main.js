@@ -1132,8 +1132,27 @@ function newTaskAt(col, y) {
 // ======================================================================
 function toggleDone(t) {
   const done = !t.done;
-  upsertTask({ id: t.id, done, doneAt: done ? Date.now() : null });
-  if (t.google && G.isSignedIn()) G.setTaskCompleted(t.google.listId, t.google.taskId, done).catch((e) => toast('Google Tasks: ' + e.message));
+  // google.gDone = estado que tiene Google Tasks; si no coincide con «done», queda pendiente de enviar
+  upsertTask({ id: t.id, done, doneAt: done ? Date.now() : null, ...(t.google ? { google: { ...t.google, gDone: t.google.gDone ?? !!t.done } } : {}) });
+  if (t.google) pushGoogleDone(t.id);
+}
+/** Tareas de Google Tasks cuyo «hecha» aún no ha llegado a Google. */
+const gPending = () => liveTasks().filter((t) => t.google && (t.google.gDone === undefined ? t.done : !!t.done !== !!t.google.gDone));
+/** Envía a Google Tasks el estado hecha/pendiente de una tarea. Si no puede ahora, queda pendiente y se reintenta al sincronizar. */
+async function pushGoogleDone(id) {
+  const t = state.tasks[id];
+  if (!t?.google || t.deleted || !getClientId() || !G.hasEverSignedIn()) return;
+  const done = !!t.done;
+  try {
+    const r = await G.setTaskCompleted(t.google.listId, t.google.taskId, done);
+    const cur = state.tasks[id];
+    if (!cur || cur.deleted || !!cur.done !== done) return; // la cambiaste otra vez mientras tanto: ya se enviará
+    state.tasks[id] = { ...cur, google: { ...cur.google, gDone: done, updated: r?.updated || cur.google.updated }, updatedAt: Date.now() };
+    save();
+  } catch (e) {
+    setSync('pending', `${gPending().length} tarea(s) sin pasar a Google Tasks: pulsa para sincronizar`);
+    toast(/sesi|popup|login|token/i.test(e.message) ? 'Sin conexión con Google ahora mismo: se marcará en Google Tasks al sincronizar (botón de arriba).' : `Google Tasks no respondió (${e.message}). Se marcará al sincronizar.`, 6000);
+  }
 }
 
 /** Busca el próximo hueco libre de `duration` minutos. */
@@ -1390,7 +1409,10 @@ function taskModal(t, preset = {}) {
         toast(`${n} bloques creados (uno por semana)`);
       } else saved = upsertTask({ id: t?.id, ...base, date: dt });
     } else saved = upsertTask({ id: t?.id, kind: 'task', title: title.value.trim(), notes: notes.value, date: dt || null, start: st || null, duration: +dur.value, priority: prio, category: cat, due: due.value, done: done.checked, doneAt: done.checked ? (t?.doneAt || Date.now()) : null, projectId: taskProj.value || '' });
-    if (saved.google && wasDone !== done.checked && G.isSignedIn()) G.setTaskCompleted(saved.google.listId, saved.google.taskId, done.checked).catch(() => {});
+    if (saved.google && wasDone !== done.checked) {
+      if (saved.google.gDone === undefined) state.tasks[saved.id] = { ...saved, google: { ...saved.google, gDone: wasDone } };
+      pushGoogleDone(saved.id);
+    }
     closeModal();
     if (dt && st && tab === 'week') goTo(parseYMD(dt));
   });
@@ -2011,10 +2033,11 @@ function setSync(st, msg) {
 }
 /** Trae automáticamente las tareas de Google Tasks (nuevas, cambios, completadas y borradas). Devuelve cuántas son nuevas. */
 async function syncGoogleTasks() {
-  if (state.settings.gtasksAuto === false || !G.isSignedIn()) return 0;
+  if (!G.isSignedIn()) return { added: 0, pushed: 0 };
+  const auto = state.settings.gtasksAuto !== false; // sin importación automática, igualmente se envían las tareas hechas
   const lists = await G.listTaskLists();
   const byGid = new Map(Object.values(state.tasks).filter((t) => t.google?.taskId).map((t) => [t.google.taskId, t]));
-  let added = 0, changed = 0, i = 0;
+  let added = 0, changed = 0, pushed = 0, failed = 0, i = 0;
   const now = Date.now();
   for (const l of lists) {
     for (const g of await G.listTasks(l.id, { all: true })) {
@@ -2022,20 +2045,37 @@ async function syncGoogleTasks() {
       const due = g.due ? g.due.slice(0, 10) : '';
       const done = g.status === 'completed';
       if (!loc) {
-        if (g.deleted || done || !g.title?.trim()) continue;
+        if (!auto || g.deleted || done || !g.title?.trim()) continue;
         const id = uid();
         state.tasks[id] = { id, title: g.title.trim(), notes: g.notes || '', due, date: null, start: null, duration: 60, done: false, priority: '', category: '', order: now + i++, createdAt: now, updatedAt: now, google: { listId: l.id, taskId: g.id, updated: g.updated || '' } };
         added++; continue;
       }
       if (loc.deleted) continue; // borrada aquí: no la resucitamos
-      if (g.deleted) { state.tasks[loc.id] = { id: loc.id, deleted: true, updatedAt: now }; changed++; continue; }
-      if ((g.updated || '') <= (loc.google.updated || '')) continue;
-      state.tasks[loc.id] = { ...loc, title: g.title?.trim() || loc.title, notes: g.notes ?? loc.notes, due, done, doneAt: done ? (loc.doneAt || now) : null, google: { ...loc.google, listId: l.id, updated: g.updated || '' }, updatedAt: now };
+      if (g.deleted) { if (auto) { state.tasks[loc.id] = { id: loc.id, deleted: true, updatedAt: now }; changed++; } continue; }
+      // 1) lo marcado aquí (o en otro dispositivo) que aún no está en Google → se envía
+      const known = loc.google.gDone;
+      const want = !!loc.done;
+      const pending = known === undefined ? want && !done : want !== !!known;
+      if (pending && want !== done) {
+        try {
+          const r = await G.setTaskCompleted(l.id, g.id, want);
+          state.tasks[loc.id] = { ...loc, google: { ...loc.google, listId: l.id, gDone: want, updated: r?.updated || g.updated || '' } };
+          pushed++; changed++;
+        } catch (e) { failed++; }
+        continue;
+      }
+      if (pending || known === undefined) { // ya coincide con Google: anotarlo
+        state.tasks[loc.id] = { ...state.tasks[loc.id], google: { ...loc.google, gDone: done } }; changed++;
+      }
+      // 2) cambios hechos en Google → se traen
+      if (!auto || (g.updated || '') <= (loc.google.updated || '')) continue;
+      state.tasks[loc.id] = { ...loc, title: g.title?.trim() || loc.title, notes: g.notes ?? loc.notes, due, done, doneAt: done ? (loc.doneAt || now) : null, google: { ...loc.google, listId: l.id, updated: g.updated || '', gDone: done }, updatedAt: now };
       changed++;
     }
   }
   if (added || changed) { save({ sync: false }); G.driveSave(exportable()).catch(() => {}); }
-  return added;
+  if (failed) toast(`⚠︎ ${failed} tarea(s) no se pudieron marcar en Google Tasks; se reintentará en la próxima sincronización`, 5000);
+  return { added, pushed };
 }
 
 /** Lee de Drive el archivo que guarda el artefacto de vacaciones y lo importa si es nuevo. */
@@ -2055,12 +2095,16 @@ async function syncNow(interactive = false) {
   if (syncing) return;
   if (!getClientId()) { if (interactive) settingsModal(); return; }
   try {
-    if (!G.isSignedIn()) { if (!interactive) { setSync('pending', 'Pulsa para conectar con Google y sincronizar'); return; } await G.signIn(getClientId()); }
+    if (!G.isSignedIn()) {
+      if (!interactive) { const np = gPending().length; setSync('pending', np ? `${np} tarea${np > 1 ? 's' : ''} hecha${np > 1 ? 's' : ''} sin pasar a Google Tasks: pulsa para sincronizar` : 'Pulsa para conectar con Google y sincronizar'); return; }
+      await G.signIn(getClientId());
+    }
     syncing = true; setSync('syncing');
     const remote = await G.driveLoad();
     if (mergeRemote(remote)) render();
     await G.driveSave(exportable());
-    const n = await syncGoogleTasks().catch((e) => { toast('Google Tasks: ' + e.message, 5000); return 0; });
+    const { added: n, pushed } = await syncGoogleTasks().catch((e) => { toast('Google Tasks: ' + e.message, 5000); return { added: 0, pushed: 0 }; });
+    if (pushed) toast(`✓ ${pushed} tarea${pushed > 1 ? 's' : ''} actualizada${pushed > 1 ? 's' : ''} en Google Tasks`, 4000);
     await syncVacationsFromDrive().catch((e) => toast('Vacaciones (Drive): ' + e.message, 5000));
     if (n) toast(`📥 ${n} tarea${n > 1 ? 's' : ''} nueva${n > 1 ? 's' : ''} de Google Tasks`, 4000);
     setSync('ok', 'Sincronizado ' + new Date().toLocaleTimeString('es-ES'));
@@ -2226,7 +2270,7 @@ scrollToMorning();
 if (['today', 'backlog', 'projects'].includes(lsGet('cfs.tab'))) switchTab(lsGet('cfs.tab'));
 window.__appReady = true;
 $('#boot').hidden = true;
-if (getClientId()) { if (G.isSignedIn()) syncNow(false); else setSync('pending', 'Pulsa para conectar con Google y sincronizar'); }
+if (getClientId()) syncNow(false); // conectado → sincroniza; si no, el botón avisa (y dice si hay tareas hechas sin pasar a Google)
 refreshFeeds().then(() => render());
 setTimeout(autoRefreshExcel, 2500);
 setInterval(() => { if (document.visibilityState === 'visible') autoRefreshExcel(); }, 3600 * 1000);

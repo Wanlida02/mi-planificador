@@ -23,7 +23,7 @@ let lastPointerType = 'mouse';
 // Utilidades de calendario
 // ======================================================================
 const VIEW_KEY = 'cfs.view', ZOOM_KEY = 'cfs.zoom';
-const APP_VERSION = 'v19'; // igual que VERSION en sw.js
+const APP_VERSION = 'v20'; // igual que VERSION en sw.js
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const ZMIN = 26, ZMAX = 130;

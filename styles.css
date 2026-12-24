@@ -401,7 +401,8 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
   #sync-label { display: none; }
   #sync-btn.attn #sync-label { display: inline; font-size: 12px; }
   .backlog-bar { padding: 10px 12px; }
-  .kanban { grid-template-columns: 1fr; padding: 10px 12px 16px; }
+  .kanban { grid-template-columns: 1fr; grid-auto-rows: max-content; padding: 10px 12px 16px; }
+  .kcol-list { overflow: visible; }
   .kcol-list { min-height: 40px; }
   .legend { display: none; }
   dialog { margin-top: calc(var(--st) + 12px); margin-bottom: calc(var(--sb) + 12px); }
@@ -442,3 +443,14 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
 .gt-row .t { font-weight: 500; }
 .gt-row.wait .muted { color: var(--danger); }
 .gt-row.gone .muted { color: var(--muted); font-style: italic; }
+
+/* Formularios en pantallas estrechas: nada se sale por la derecha */
+.row2 > *, .row3 > * { min-width: 0; }
+.row2 input:not([type=checkbox]), .row2 select, .row3 input:not([type=checkbox]), .row3 select { width: 100%; min-width: 0; }
+@media (max-width: 520px) {
+  .row3 { grid-template-columns: 1fr 1fr; }
+  .row3 > :first-child { grid-column: 1 / -1; }
+  .quick-add { flex-wrap: wrap; flex-basis: 100%; }
+  .quick-add input { flex: 1 1 100%; }
+  .quick-add select { flex: 1; min-width: 0; }
+}

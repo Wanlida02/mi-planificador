@@ -23,7 +23,7 @@ let lastPointerType = 'mouse';
 // Utilidades de calendario
 // ======================================================================
 const VIEW_KEY = 'cfs.view', ZOOM_KEY = 'cfs.zoom';
-const APP_VERSION = 'v20'; // igual que VERSION en sw.js
+const APP_VERSION = 'v21'; // igual que VERSION en sw.js
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 const ZMIN = 26, ZMAX = 130;
@@ -332,9 +332,13 @@ function renderWeek() {
   document.documentElement.style.setProperty('--days', n);
   const today = toYMD(new Date());
   const first = days[0], last = days[n - 1];
-  $('#range-label').textContent = first.getMonth() === last.getMonth()
-    ? `${first.getDate()}–${last.getDate()} ${MONTHS[first.getMonth()]} ${first.getFullYear()}`
-    : `${first.getDate()} ${MONTHS[first.getMonth()].slice(0, 3)} – ${last.getDate()} ${MONTHS[last.getMonth()].slice(0, 3)} ${last.getFullYear()}`;
+  // en el móvil, fecha corta (la fila de arriba comparte sitio con los iconos)
+  const narrow = window.innerWidth <= 720, yr = narrow && last.getFullYear() === new Date().getFullYear() ? '' : ` ${last.getFullYear()}`;
+  const mon = (d) => (narrow ? MONTHS[d.getMonth()].slice(0, 3) : MONTHS[d.getMonth()]);
+  $('#range-label').textContent = n === 1 ? `${first.getDate()} ${mon(first)}${yr}`
+    : first.getMonth() === last.getMonth()
+      ? `${first.getDate()}–${last.getDate()} ${mon(first)}${yr}`
+      : `${first.getDate()} ${MONTHS[first.getMonth()].slice(0, 3)} – ${last.getDate()} ${MONTHS[last.getMonth()].slice(0, 3)}${yr}`;
 
   const colW = ($('#cal').clientWidth - 52) / n;
   const compact = colW < 80;
@@ -2159,8 +2163,11 @@ function switchTab(t) {
   render();
 }
 function computeViewDays() {
+  // una sola vez en el móvil: quien tenía la semana pasa a «3 días» (si vuelve a elegir Semana, se respeta)
+  if (window.innerWidth <= 720 && !lsGet('cfs.view3')) { lsSet('cfs.view3', '1'); if (+lsGet(VIEW_KEY) === 7) lsSet(VIEW_KEY, 3); }
   const saved = +lsGet(VIEW_KEY);
-  const nv = [1, 3, 7].includes(saved) ? saved : 7;
+  // sin preferencia guardada: en el móvil «3 días» (7 columnas no caben), en el ordenador la semana
+  const nv = [1, 3, 7].includes(saved) ? saved : (window.innerWidth <= 720 ? 3 : 7);
   if (nv !== viewDays) { viewDays = nv; return true; }
   return false;
 }

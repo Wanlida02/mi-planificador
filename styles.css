@@ -201,7 +201,7 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; user-select:
 /* columnas estrechas (semana en el móvil) */
 .cal.compact .ev { padding: 1px 2px; font-size: 10px; border-left-width: 2px; border-radius: 4px; }
 .cal.compact .ev .s { display: none; }
-.cal.compact .ev .t { -webkit-line-clamp: 6; font-weight: 600; overflow-wrap: anywhere; hyphens: none; }
+.cal.compact .ev .t { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 600; } /* columnas estrechas: «LEAL-LE…», nunca letra a letra */
 
 .cal.compact .ev.task .ck { display: none; }
 .cal.compact .ev.task.done .t::before { content: '✓ '; }
@@ -390,14 +390,9 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
 @media (max-width: 720px) {
   :root { --hour: 56px; }
   .topbar { padding: 8px 12px; gap: 8px; }
-  .nav { order: 1; flex-basis: 100%; }
   body.tab-backlog .nav, body.tab-today .nav { display: none; }
-  .tab { padding: 6px 4px; font-size: 13px; }
-  .tab .count { margin-left: 2px; }
   .proj-bar { padding: 8px 12px; }
   .proj-wrap { padding: 10px 12px calc(24px + var(--sb)); }
-  .tabs { order: 2; flex: 1; } .tab { flex: 1; }
-  .actions { order: 3; }
   #sync-label { display: none; }
   #sync-btn.attn #sync-label { display: inline; font-size: 12px; }
   .backlog-bar { padding: 10px 12px; }
@@ -411,9 +406,7 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
   dialog.sheet .m-head { padding-top: 10px; }
   dialog.sheet .m-head::before { content: ""; position: absolute; left: 50%; top: 6px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--line); }
   .cal.compact button.chip { font-size: 9.5px; padding: 0 2px; }
-  .tray { padding-bottom: var(--sb); }
   /* las listas desplazables terminan por encima del indicador de inicio (un toque ahí cierra la app) */
-  #view-today, #view-backlog, #view-projects { padding-bottom: var(--sb); }
   .kanban, .agenda { padding-bottom: 16px; }
   .proj-wrap { padding-bottom: 24px !important; }
   /* bandeja más baja: tarjetas compactas */
@@ -453,4 +446,36 @@ body.tab-backlog #range-label, body.tab-today #range-label { visibility: hidden;
   .quick-add { flex-wrap: wrap; flex-basis: 100%; }
   .quick-add input { flex: 1 1 100%; }
   .quick-add select { flex: 1; min-width: 0; }
+}
+
+/* ---------- Pestañas: iconos (solo móvil) ---------- */
+.tab .ti { display: none; }
+@media (max-width: 720px) {
+  /* Fila de arriba única: ‹ Hoy › fecha … iconos. Las pestañas bajan a una barra como en las apps de iPhone */
+  body { padding-bottom: calc(56px + var(--sb)); }
+  .topbar { flex-wrap: nowrap; gap: 6px; padding: 6px 10px; }
+  .nav { flex: 1 1 auto; min-width: 0; gap: 3px; }
+  .nav .btn { height: 34px; min-width: 34px; padding: 0 9px; }
+  .actions { flex: none; gap: 4px; margin-left: auto; }
+  .actions .btn { height: 34px; min-width: 34px; padding: 0 8px; }
+  h1 { font-size: 16px; margin-left: 4px; overflow: hidden; text-overflow: ellipsis; }
+  .tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+    border-radius: 0; padding: 4px 4px calc(2px + var(--sb)); gap: 0;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px);
+    border-top: 1px solid var(--line);
+  }
+  .tab {
+    flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 4px 2px 3px; font-size: 10.5px; font-weight: 500; border-radius: 10px;
+    -webkit-user-select: none; user-select: none; touch-action: manipulation;
+  }
+  .tab .ti { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .tab .ti .fill { fill: currentColor; stroke: none; }
+  .tab.active { background: transparent; box-shadow: none; color: var(--accent); }
+  .tab.active .ti { stroke-width: 2; }
+  .tab:active .ti { transform: scale(.92); transition: transform 100ms ease-out; }
+  .tab .count { position: absolute; top: 0; left: calc(50% + 6px); margin: 0; min-width: 17px; padding: 0 4px; font-size: 10.5px; line-height: 17px; text-align: center; background: var(--danger); color: #fff; }
+  .toast { bottom: calc(62px + var(--sb)); }
 }
